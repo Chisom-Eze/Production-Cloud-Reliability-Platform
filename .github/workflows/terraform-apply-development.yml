@@ -54,6 +54,8 @@ jobs:
         env:
           APPLY_CONFIRMATION: ${{ inputs.confirmation }}
         run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
           if [[ "${APPLY_CONFIRMATION}" != "APPLY-DEVELOPMENT-TERRAFORM" ]]; then
             echo "::error::Apply requires confirmation value APPLY-DEVELOPMENT-TERRAFORM."
             exit 1
@@ -171,6 +173,10 @@ jobs:
             }
 
           plan_head_sha="$(jq -r '.head_sha' "${run_json}")"
+          if [[ "$plan_head_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Plan source must match the Apply dispatch main SHA. Create a fresh Plan."
+            exit 1
+          fi
           echo "PLAN_HEAD_SHA=${plan_head_sha}" >> "${GITHUB_ENV}"
           echo "plan_head_sha=${plan_head_sha}" >> "${GITHUB_OUTPUT}"
 
@@ -188,6 +194,18 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ inputs.plan_run_id }}
+
+      - name: Decrypt approved saved Plan
+        env:
+          PLAN_ARTIFACT_KEY: ${{ secrets.DEVELOPMENT_TF_PLAN_ARTIFACT_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PLAN_ARTIFACT_KEY" ]]
+          plan_dir="$RUNNER_TEMP/approved-terraform-plan"
+          [[ -f "$plan_dir/tfplan.gpg" && ! -e "$plan_dir/tfplan" ]]
+          printf '%s\n' "$PLAN_ARTIFACT_KEY" | gpg --batch --yes \
+            --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+            --output "$plan_dir/tfplan" --decrypt "$plan_dir/tfplan.gpg"
 
       - name: Validate Plan metadata, source, and digest
         id: validate-plan-artifact
