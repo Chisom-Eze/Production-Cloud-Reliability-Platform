@@ -37,6 +37,11 @@ jobs:
       TF_VERSION: "1.10.0"
 
     steps:
+      - name: Require main for Plan
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -293,12 +298,26 @@ jobs:
             echo "plan_sha256=${plan_sha256}"
           } >> "${GITHUB_OUTPUT}"
 
+      - name: Encrypt saved Plan before public artifact upload
+        env:
+          PLAN_ARTIFACT_KEY: ${{ secrets.DEVELOPMENT_TF_PLAN_ARTIFACT_KEY }}
+        run: |
+          set -euo pipefail
+          [[ -n "$PLAN_ARTIFACT_KEY" ]]
+          plan_file="${TF_ROOT}/tfplan"
+          [[ -f "$plan_file" && ! -e "$plan_file.gpg" ]]
+          printf '%s\n' "$PLAN_ARTIFACT_KEY" | gpg --batch --yes \
+            --pinentry-mode loopback --passphrase-fd 0 --no-symkey-cache \
+            --symmetric --cipher-algo AES256 \
+            --output "$plan_file.gpg" "$plan_file"
+          rm -f "$plan_file"
+
       - name: Upload immutable Terraform plan artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.plan-metadata.outputs.artifact_name }}
           path: |
-            ${{ steps.resolve-root.outputs.tf_root }}/tfplan
+            ${{ steps.resolve-root.outputs.tf_root }}/tfplan.gpg
             ${{ steps.resolve-root.outputs.tf_root }}/plan-metadata.json
           if-no-files-found: error
           overwrite: false
