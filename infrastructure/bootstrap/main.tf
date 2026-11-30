@@ -448,6 +448,13 @@ data "aws_iam_policy_document" "github_development_terraform_plan_read" {
   }
 
   statement {
+    sid       = "ReadDevelopmentAlbWebAcl"
+    effect    = "Allow"
+    actions   = ["elasticloadbalancing:GetLoadBalancerWebACL"]
+    resources = [local.development_alb_arn]
+  }
+
+  statement {
     sid    = "ReadWafConfiguration"
     effect = "Allow"
     actions = [
@@ -490,6 +497,13 @@ data "aws_iam_policy_document" "github_development_terraform_plan_read" {
       "sns:ListTagsForResource"
     ]
     resources = ["*"]
+  }
+
+  statement {
+    sid       = "ReadAmpLoggingConfiguration"
+    effect    = "Allow"
+    actions   = ["aps:DescribeLoggingConfiguration"]
+    resources = local.project_amp_workspace_arns
   }
 
   statement {

@@ -133,3 +133,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "grafana_enabled" {
+  description = "Create the managed Grafana workspace after its authentication prerequisites are ready."
+  type        = bool
+  default     = true
+}

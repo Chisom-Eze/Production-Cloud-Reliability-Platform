@@ -121,7 +121,14 @@ resource "aws_iam_role_policy" "grafana_read" {
   policy = data.aws_iam_policy_document.grafana_read.json
 }
 
+moved {
+  from = aws_grafana_workspace.this
+  to   = aws_grafana_workspace.this[0]
+}
+
 resource "aws_grafana_workspace" "this" {
+  count = var.grafana_enabled ? 1 : 0
+
   name                     = local.name_prefix
   account_access_type      = "CURRENT_ACCOUNT"
   authentication_providers = ["AWS_SSO"]

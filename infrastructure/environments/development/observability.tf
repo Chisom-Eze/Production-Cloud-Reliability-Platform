@@ -15,6 +15,8 @@ module "observability" {
   aws_region   = var.aws_region
   tags         = local.standard_tags
 
+  grafana_enabled = false
+
   api_task_role_name    = module.workload_iam.api_task_role_name
   worker_task_role_name = module.workload_iam.worker_task_role_name
 
