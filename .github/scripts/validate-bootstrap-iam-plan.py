@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Fail closed unless a saved bootstrap plan changes exactly three approved policy documents."""
+"""Fail closed unless a saved bootstrap plan changes exactly one approved Plan read policy document."""
 import json
 import sys
 
 EXPECTED = {
     "aws_iam_role_policy.github_development_terraform_plan_read": "terraform-plan-aws-read-only",
-    "aws_iam_policy.github_development_terraform_apply_edge": "pcrp-GitHubDevelopmentTerraformApplyEdge",
-    "aws_iam_policy.github_development_terraform_apply_observability_audit": "pcrp-GitHubDevelopmentTerraformApplyObservabilityAudit",
 }
 PLAN_READ = "aws_iam_role_policy.github_development_terraform_plan_read"
 BRIDGE = "aws_iam_role.github_development_deployment"
@@ -78,16 +76,11 @@ def allow(sid, actions, resource):
     return normalize_statement({"Sid": sid, "Effect": "Allow", "Action": actions, "Resource": resource})
 
 
-amp = allow("ReadAmpLoggingConfiguration", ["aps:DescribeLoggingConfiguration"],
-            f"arn:aws:aps:us-east-1:{account_id}:workspace/*")
-alb = allow("ReadDevelopmentAlbWebAcl", ["elasticloadbalancing:GetLoadBalancerWebACL"],
-            f"arn:aws:elasticloadbalancing:us-east-1:{account_id}:loadbalancer/app/prod-reliability-development-alb/*")
-waf = allow("ReadRegionalWafAssociation", ["wafv2:GetWebACLForResource", "wafv2:GetWebACL"],
-            f"arn:aws:wafv2:us-east-1:{account_id}:regional/webacl/*/*")
 ADDITIONS = {
-    PLAN_READ: [amp, alb],
-    "aws_iam_policy.github_development_terraform_apply_edge": [waf],
-    "aws_iam_policy.github_development_terraform_apply_observability_audit": [amp],
+    PLAN_READ: [allow("ReadListenerAndAddressAttributes", [
+        "ec2:DescribeAddressesAttribute",
+        "elasticloadbalancing:DescribeListenerAttributes",
+    ], "*")],
 }
 
 seen = set()
@@ -152,7 +145,7 @@ for resource in plan.get("resource_changes", []):
     print("  Added statement SIDs: " + ", ".join(a["Sid"] for a in ADDITIONS[address]))
 
 if seen != set(EXPECTED):
-    fail("expected exactly three policy updates; missing: " + ", ".join(sorted(set(EXPECTED) - seen)))
+    fail("expected exactly one policy update; missing: " + ", ".join(sorted(set(EXPECTED) - seen)))
 
 # Report every drift entry before checking any individual entry. Never print
 # policy documents or raw state values to a public workflow log.
@@ -277,4 +270,4 @@ for resource in plan.get("resource_drift", []):
         fail("bridge role drift is not an approved temporary inline-policy transition")
     print("NOTICE: approved temporary inline-policy transition in bridge drift")
 
-print("PASS: exactly three existing IAM policy document updates; no other managed resource changes.")
+print("PASS: exactly one existing IAM policy document update; no other managed resource changes.")

@@ -290,6 +290,16 @@ resource "aws_iam_role_policy" "github_development_terraform_plan_backend" {
 
 data "aws_iam_policy_document" "github_development_terraform_plan_read" {
   statement {
+    sid    = "ReadListenerAndAddressAttributes"
+    effect = "Allow"
+    actions = [
+      "ec2:DescribeAddressesAttribute",
+      "elasticloadbalancing:DescribeListenerAttributes"
+    ]
+    resources = ["*"]
+  }
+
+  statement {
     sid    = "ReadEc2VpcAndEndpointConfiguration"
     effect = "Allow"
     actions = [
