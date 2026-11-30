@@ -187,7 +187,7 @@ jobs:
             "TF_VAR_queue_oldest_message_age_alarm_seconds=${TF_VAR_queue_oldest_message_age_alarm_seconds}" \
             "TF_VAR_rds_cpu_alarm_percent=${TF_VAR_rds_cpu_alarm_percent}" \
             "TF_VAR_rds_free_storage_alarm_bytes=${TF_VAR_rds_free_storage_alarm_bytes}" \
-            "TF_VAR_ecs_services_enabled=false" >> "${GITHUB_ENV}"
+            "TF_VAR_ecs_services_enabled=true" >> "${GITHUB_ENV}"
 
       - name: Confirm Terraform plan role configuration
         run: |
