@@ -1,0 +1,103 @@
+name: Development Database Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Must equal MIGRATE-DEVELOPMENT-DATABASE."
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: development-database-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    environment: development-release
+    timeout-minutes: 20
+    env:
+      AWS_REGION: us-east-1
+      AWS_PAGER: ""
+      CLUSTER: production-cloud-reliability-platform-development
+      MIGRATION_TASK_DEFINITION: arn:aws:ecs:us-east-1:964117916184:task-definition/production-cloud-reliability-platform-development-migration:1
+      EXPECTED_IMAGE: 964117916184.dkr.ecr.us-east-1.amazonaws.com/production-cloud-reliability-api@sha256:438ebe7bb1c19fcf796f5a29639f69632e3d35524d18e4a6db50349684a3d8f2
+      NETWORK_CONFIGURATION: '{"awsvpcConfiguration":{"subnets":["subnet-0339a7a0227dede6a","subnet-02befe34bc2613eea"],"securityGroups":["sg-014c4131197f2cf69"],"assignPublicIp":"DISABLED"}}'
+
+    steps:
+      - name: Require explicit main-branch migration authorization
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$CONFIRMATION" == MIGRATE-DEVELOPMENT-DATABASE ]]
+
+      - name: Assume development release role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          aws-region: us-east-1
+          role-to-assume: arn:aws:iam::964117916184:role/pcrp-GitHubDevelopmentEcsRelease
+          role-session-name: migration-${{ github.run_id }}
+          allowed-account-ids: '964117916184'
+
+      - name: Run and verify exact migration revision
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+
+          aws ecs describe-task-definition --task-definition "$MIGRATION_TASK_DEFINITION" > "$scratch/definition.json"
+          jq -e --arg arn "$MIGRATION_TASK_DEFINITION" --arg image "$EXPECTED_IMAGE" '
+            .taskDefinition | .taskDefinitionArn == $arn and .status == "ACTIVE"
+            and .networkMode == "awsvpc" and (.requiresCompatibilities | index("FARGATE") != null)
+            and (.containerDefinitions | length == 1)
+            and (.containerDefinitions[0] | .name == "migration" and .image == $image
+              and .command == ["python","-m","application.migrations"])
+          ' "$scratch/definition.json" >/dev/null
+
+          aws ecs run-task --cluster "$CLUSTER" \
+            --task-definition "$MIGRATION_TASK_DEFINITION" \
+            --launch-type FARGATE --platform-version LATEST --count 1 \
+            --network-configuration "$NETWORK_CONFIGURATION" \
+            --client-token "pcrp-migration-${GITHUB_RUN_ID}" \
+            --started-by "migration-${GITHUB_RUN_ID}" > "$scratch/run.json"
+
+          jq -e '(.failures | length == 0) and (.tasks | length == 1)' "$scratch/run.json" >/dev/null || {
+            jq -c '{failures: [.failures[] | {arn, reason}]}' "$scratch/run.json" >&2
+            exit 1
+          }
+          task_arn=$(jq -er '.tasks[0].taskArn' "$scratch/run.json")
+          [[ "$task_arn" == arn:aws:ecs:us-east-1:964117916184:task/production-cloud-reliability-platform-development/* ]]
+          echo "Migration task: $task_arn"
+          printf '### Development database migration\n\n- Task: `%s`\n- Definition: `%s`\n- Source: `%s`\n' \
+            "$task_arn" "$MIGRATION_TASK_DEFINITION" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+          if ! aws ecs wait tasks-stopped --cluster "$CLUSTER" --tasks "$task_arn"; then
+            echo '::error::Migration stop waiter failed. Attempting cleanup; release blocked.'
+            aws ecs stop-task --cluster "$CLUSTER" --task "$task_arn" \
+              --reason 'Migration waiter failed; release blocked' --query 'task.taskArn' --output text || true
+            exit 1
+          fi
+
+          aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task_arn" > "$scratch/result.json"
+          jq '{failures: [.failures[] | {arn,reason}], tasks: [.tasks[] | {taskArn,taskDefinitionArn,lastStatus,stopCode,containers: [.containers[] | {name,lastStatus,exitCode}]}]}' "$scratch/result.json"
+          if ! jq -e --arg task "$task_arn" --arg definition "$MIGRATION_TASK_DEFINITION" '
+            (.failures | length == 0) and (.tasks | length == 1)
+            and (.tasks[0] | .taskArn == $task and .taskDefinitionArn == $definition and .lastStatus == "STOPPED"
+              and .stopCode == "EssentialContainerExited"
+              and (.containers | length == 1)
+              and (.containers[0] | .name == "migration" and .lastStatus == "STOPPED" and .exitCode == 0))
+          ' "$scratch/result.json" >/dev/null; then
+            echo '::error::Migration success not established. Do not enable services.'
+            echo '- Result: FAILED — application activation blocked' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo '- Result: SUCCESS — migration container exit code 0' >> "$GITHUB_STEP_SUMMARY"
+          echo 'PASS: migration completed with exit code 0.'
