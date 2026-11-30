@@ -1,0 +1,122 @@
+name: Terraform Development State Recovery
+
+# Incident-specific; remove after the two known taints are recovered.
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Must equal RECOVER-DEVELOPMENT-TAINTS."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-apply-development-environments/development
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    environment: development-apply
+    env:
+      AWS_REGION: us-east-1
+      AWS_ACCOUNT_ID: "964117916184"
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_ROOT: infrastructure/environments/development
+      TF_STATE_BUCKET: pcrp-terraform-state-us-east-1
+      TF_STATE_KEY: environments/development/terraform.tfstate
+      APPLY_ROLE: ${{ vars.AWS_DEVELOPMENT_TERRAFORM_APPLY_ROLE_ARN }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      AMP_ID: ws-9f8ce699-d91d-4072-8885-6169199f9632
+      ALB_ARN: arn:aws:elasticloadbalancing:us-east-1:964117916184:loadbalancer/app/prod-reliability-development-alb/c1ba0db532baffcc
+      WAF_ARN: arn:aws:wafv2:us-east-1:964117916184:regional/webacl/prod-reliability-development-web-acl/db851123-490e-4855-ad40-7e172349523f
+
+    steps:
+      - name: Require exact recovery authorization
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$CONFIRMATION" == RECOVER-DEVELOPMENT-TAINTS ]]
+          [[ "$APPLY_ROLE" == "arn:aws:iam::${AWS_ACCOUNT_ID}:role/pcrp-GitHubDevelopmentTerraformApply" ]]
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.0
+          terraform_wrapper: false
+
+      - name: Assume state-recovery-only session
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.APPLY_ROLE }}
+          role-session-name: state-recovery-${{ github.run_id }}
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::pcrp-terraform-state-us-east-1"},
+            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::pcrp-terraform-state-us-east-1/environments/development/terraform.tfstate"},
+            {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject"],"Resource":"arn:aws:s3:::pcrp-terraform-state-us-east-1/environments/development/terraform.tfstate.tflock"},
+            {"Effect":"Allow","Action":["aps:DescribeWorkspace","aps:DescribeLoggingConfiguration"],"Resource":"arn:aws:aps:us-east-1:964117916184:workspace/ws-9f8ce699-d91d-4072-8885-6169199f9632"},
+            {"Effect":"Allow","Action":["wafv2:GetWebACLForResource","wafv2:GetWebACL"],"Resource":"arn:aws:wafv2:us-east-1:964117916184:regional/webacl/*/*"},
+            {"Effect":"Allow","Action":"elasticloadbalancing:GetLoadBalancerWebACL","Resource":"arn:aws:elasticloadbalancing:us-east-1:964117916184:loadbalancer/app/prod-reliability-development-alb/c1ba0db532baffcc"}]}
+
+      - name: Initialize exact development backend
+        run: |
+          set -euo pipefail
+          [[ "$(aws sts get-caller-identity --query Account --output text)" == "$AWS_ACCOUNT_ID" ]]
+          terraform -chdir="$TF_ROOT" init -input=false -reconfigure -lockfile=readonly \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=$TF_STATE_KEY" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Verify live resources and recover exactly two state entries
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          # A non-null version is required to retain a recoverable pre-change state.
+          version="$(aws s3api head-object --bucket "$TF_STATE_BUCKET" --key "$TF_STATE_KEY" --query VersionId --output text)"
+          [[ -n "$version" && "$version" != None && "$version" != null ]]
+          echo "Pre-recovery S3 state version: $version"
+          [[ "$(aws amp describe-workspace --workspace-id "$AMP_ID" --query workspace.status.statusCode --output text)" == ACTIVE ]]
+          [[ "$(aws amp describe-workspace --workspace-id "$AMP_ID" --query workspace.alias --output text)" == production-cloud-reliability-platform-development ]]
+          # No logging configuration is expected in this module; a not-found response
+          # is acceptable, but access denied or another failure is not.
+          if ! aws amp describe-logging-configuration --workspace-id "$AMP_ID" > "$scratch/amp.json" 2> "$scratch/amp.err"; then
+            grep -q 'ResourceNotFoundException' "$scratch/amp.err" || { cat "$scratch/amp.err" >&2; exit 1; }
+          fi
+          [[ "$(aws wafv2 get-web-acl-for-resource --resource-arn "$ALB_ARN" --query WebACL.ARN --output text)" == "$WAF_ARN" ]]
+
+          state_status() {
+            local module="$1" type="$2" name="$3" resource_id="$4"
+            terraform -chdir="$TF_ROOT" state pull > "$scratch/state.json"
+            jq -er --arg module "$module" --arg type "$type" --arg name "$name" --arg id "$resource_id" '
+              [.resources[] | select(.mode=="managed" and .module==$module and .type==$type and .name==$name) | .instances[]] |
+              if length==1 and .[0].attributes.id==$id and (.[0].deposed // null)==null and ((.[0].status // "normal") | IN("normal","tainted"))
+              then .[0].status // "normal" else error("Unexpected state identity or status") end
+            ' "$scratch/state.json"
+          }
+          amp_status() { state_status module.observability aws_prometheus_workspace this "$AMP_ID"; }
+          waf_status() { state_status module.waf aws_wafv2_web_acl_association alb "$WAF_ARN,$ALB_ARN"; }
+          # Check both identities before the first mutation; safe to retry after a partial recovery.
+          a="$(amp_status)"
+          w="$(waf_status)"
+          if [[ "$a" == tainted ]]; then
+            terraform -chdir="$TF_ROOT" untaint -lock-timeout=5m module.observability.aws_prometheus_workspace.this
+          fi
+          if [[ "$w" == tainted ]]; then
+            terraform -chdir="$TF_ROOT" untaint -lock-timeout=5m module.waf.aws_wafv2_web_acl_association.alb
+          fi
+          [[ "$(amp_status)" == normal && "$(waf_status)" == normal ]]
+          echo 'PASS: both exact existing resources are normal in state; no infrastructure mutation executed.'

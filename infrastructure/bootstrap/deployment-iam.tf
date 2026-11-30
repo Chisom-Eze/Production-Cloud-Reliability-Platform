@@ -459,6 +459,18 @@ data "aws_iam_policy_document" "github_development_terraform_apply_edge" {
   }
 
   statement {
+    sid    = "ReadRegionalWafAssociation"
+    effect = "Allow"
+    actions = [
+      "wafv2:GetWebACLForResource",
+      "wafv2:GetWebACL"
+    ]
+    resources = [
+      "arn:aws:wafv2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:regional/webacl/*/*"
+    ]
+  }
+
+  statement {
     sid    = "ReadDevelopmentWafWebAcl"
     effect = "Allow"
     actions = [
@@ -903,6 +915,13 @@ resource "aws_iam_role_policy_attachment" "github_development_terraform_apply_ru
 }
 
 data "aws_iam_policy_document" "github_development_terraform_apply_observability_audit" {
+  statement {
+    sid       = "ReadAmpLoggingConfiguration"
+    effect    = "Allow"
+    actions   = ["aps:DescribeLoggingConfiguration"]
+    resources = local.project_amp_workspace_arns
+  }
+
   statement {
     sid    = "ReadObservabilityAndAuditMetadata"
     effect = "Allow"

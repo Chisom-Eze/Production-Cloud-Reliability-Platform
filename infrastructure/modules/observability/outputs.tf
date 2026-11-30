@@ -15,17 +15,17 @@ output "workspace_prometheus_endpoint" {
 
 output "grafana_workspace_id" {
   description = "Amazon Managed Grafana workspace ID."
-  value       = aws_grafana_workspace.this.id
+  value       = try(aws_grafana_workspace.this[0].id, null)
 }
 
 output "grafana_workspace_arn" {
   description = "Amazon Managed Grafana workspace ARN."
-  value       = aws_grafana_workspace.this.arn
+  value       = try(aws_grafana_workspace.this[0].arn, null)
 }
 
 output "grafana_endpoint" {
   description = "Amazon Managed Grafana workspace endpoint."
-  value       = aws_grafana_workspace.this.endpoint
+  value       = try(aws_grafana_workspace.this[0].endpoint, null)
 }
 
 output "alarm_topic_arn" {

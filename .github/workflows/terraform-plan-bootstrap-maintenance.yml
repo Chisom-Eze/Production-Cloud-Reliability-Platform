@@ -92,7 +92,7 @@ jobs:
             exit 1
           fi
 
-      - name: Enforce exact four-policy mutation allowlist
+      - name: Enforce exact three-policy mutation allowlist
         run: |
           set -euo pipefail
           terraform -chdir="$TF_ROOT" show -json "$RUNNER_TEMP/bootstrap-plan/tfplan" \
@@ -165,5 +165,5 @@ jobs:
             echo "- Source SHA: $GITHUB_SHA"
             echo "- Artifact: $ARTIFACT_NAME"
             echo "- Plan SHA-256: $PLAN_SHA256"
-            echo '- Gate: exactly four existing IAM policy documents; review full statement diff before Apply.'
+            echo '- Gate: exactly three existing IAM policy documents; review full statement diff before Apply.'
           } >> "$GITHUB_STEP_SUMMARY"
